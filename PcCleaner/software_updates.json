@@ -1,0 +1,27 @@
+[
+  {
+    "name": "Google Chrome",
+    "version": "129.0.6668.100",
+    "installerUrl": "https://dl.google.com/chrome/install/latest/chrome_installer.exe"
+  },
+  {
+    "name": "Mozilla Firefox",
+    "version": "131.0",
+    "installerUrl": "https://download.mozilla.org/?product=firefox-latest&os=win64&lang=fr"
+  },
+  {
+    "name": "VLC Media Player",
+    "version": "3.0.21",
+    "installerUrl": "https://get.videolan.org/vlc/3.0.21/win64/vlc-3.0.21-win64.exe"
+  },
+  {
+    "name": "7-Zip",
+    "version": "24.07",
+    "installerUrl": "https://www.7-zip.org/a/7z2407-x64.exe"
+  },
+  {
+    "name": "Notepad++",
+    "version": "8.7.2",
+    "installerUrl": "https://github.com/notepad-plus-plus/notepad-plus-plus/releases/latest/download/npp.8.7.2.Installer.x64.exe"
+  }
+]

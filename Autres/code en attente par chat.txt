@@ -1,0 +1,254 @@
+' ================================
+' === MEDIA CREATION - PARTIE 1 ===
+' ================================
+
+' Déclarations globales (à mettre en haut du fichier)
+Private WithEvents usbWatcher As ManagementEventWatcher
+Private usbCheckBoxes As List(Of CheckBox)
+Private cancelSource As CancellationTokenSource
+Private progressMedia As ProgressBar
+Private txtMediaLog As TextBox
+Private cbVersion As ComboBox
+Private cbArch As ComboBox
+Private btnDownloadISO As Button
+Private btnInstallSetup As Button
+Private btnCreateUSB As Button
+Private btnCancelMedia As Button
+
+' ================================
+' === INITIALISATION DE L'ONGLET ===
+' ================================
+Private Sub InitMediaCreationTab()
+    tabMediaCreation = New TabPage("Media Creation Windows")
+    tabMain.TabPages.Add(tabMediaCreation)
+    tabMediaCreation.Name = "tabMediaCreation"
+
+    ' === Label titre ===
+    Dim lblInfo As New Label()
+    lblInfo.Text = "Créer ou installer Windows depuis un ISO officiel."
+    lblInfo.Width = 400
+    lblInfo.Height = 25
+    lblInfo.Top = 10
+    lblInfo.Left = (421 - lblInfo.Width) \ 2
+    lblInfo.TextAlign = ContentAlignment.MiddleCenter
+    lblInfo.ForeColor = Color.Blue
+    tabMediaCreation.Controls.Add(lblInfo)
+
+    ' === Label Version ===
+    Dim lblVersion As New Label()
+    lblVersion.Text = "Version :"
+    lblVersion.AutoSize = True
+    lblVersion.Top = lblInfo.Bottom + 15
+    lblVersion.Left = 50
+    tabMediaCreation.Controls.Add(lblVersion)
+
+    ' === ComboBox Version ===
+    cbVersion = New ComboBox()
+    cbVersion.DropDownStyle = ComboBoxStyle.DropDownList
+    cbVersion.Items.AddRange(New String() {"Windows 11", "Windows 10"})
+    cbVersion.SelectedIndex = 0
+    cbVersion.Width = 180
+    cbVersion.Top = lblVersion.Top - 3
+    cbVersion.Left = lblVersion.Right + 10
+    tabMediaCreation.Controls.Add(cbVersion)
+
+    ' === Label Architecture ===
+    Dim lblArch As New Label()
+    lblArch.Text = "Architecture :"
+    lblArch.AutoSize = True
+    lblArch.Top = lblVersion.Bottom + 15
+    lblArch.Left = 30
+    tabMediaCreation.Controls.Add(lblArch)
+
+    ' === ComboBox Architecture ===
+    cbArch = New ComboBox()
+    cbArch.DropDownStyle = ComboBoxStyle.DropDownList
+    cbArch.Items.AddRange(New String() {"x64 (64 bits)", "x86 (32 bits)"})
+    cbArch.SelectedIndex = 0
+    cbArch.Width = 180
+    cbArch.Top = lblArch.Top - 3
+    cbArch.Left = lblArch.Right + 10
+    tabMediaCreation.Controls.Add(cbArch)
+
+    ' === Bouton Télécharger ISO ===
+    btnDownloadISO = New Button()
+    btnDownloadISO.Text = "⬇️ Télécharger ISO"
+    btnDownloadISO.Width = 200
+    btnDownloadISO.Height = 28
+    btnDownloadISO.Top = lblArch.Bottom + 15
+    btnDownloadISO.Left = (421 - btnDownloadISO.Width) \ 2
+    AddHandler btnDownloadISO.Click, AddressOf BtnDownloadISO_Click
+    tabMediaCreation.Controls.Add(btnDownloadISO)
+
+    ' === Bouton Installer depuis ISO ===
+    btnInstallSetup = New Button()
+    btnInstallSetup.Text = "💻 Installer directement (Setup)"
+    btnInstallSetup.Width = 200
+    btnInstallSetup.Height = 28
+    btnInstallSetup.Top = btnDownloadISO.Bottom + 5
+    btnInstallSetup.Left = (421 - btnInstallSetup.Width) \ 2
+    AddHandler btnInstallSetup.Click, AddressOf BtnInstallSetup_Click
+    tabMediaCreation.Controls.Add(btnInstallSetup)
+
+    ' === Bouton Créer clé USB ===
+    btnCreateUSB = New Button()
+    btnCreateUSB.Text = "🔑 Créer clé USB bootable"
+    btnCreateUSB.Width = 200
+    btnCreateUSB.Height = 28
+    btnCreateUSB.Top = btnInstallSetup.Bottom + 5
+    btnCreateUSB.Left = (421 - btnCreateUSB.Width) \ 2
+    AddHandler btnCreateUSB.Click, AddressOf BtnCreateUSB_Click
+    tabMediaCreation.Controls.Add(btnCreateUSB)
+
+    ' === Bouton Annuler ===
+    btnCancelMedia = New Button()
+    btnCancelMedia.Text = "❌ Annuler"
+    btnCancelMedia.Width = 200
+    btnCancelMedia.Height = 28
+    btnCancelMedia.Top = btnCreateUSB.Bottom + 5
+    btnCancelMedia.Left = (421 - btnCancelMedia.Width) \ 2
+    btnCancelMedia.Enabled = False
+    AddHandler btnCancelMedia.Click, AddressOf BtnCancelMedia_Click
+    tabMediaCreation.Controls.Add(btnCancelMedia)
+    ' === Label Clé USB ===
+    Dim lblUSB As New Label()
+    lblUSB.Text = "Clé USB :"
+    lblUSB.AutoSize = True
+    lblUSB.Font = New Font("Segoe UI", 8, FontStyle.Bold)
+    lblUSB.Left = 320
+    lblUSB.Top = 115
+    tabMediaCreation.Controls.Add(lblUSB)
+
+    ' === Panneau des clés USB ===
+    Dim panelUSB As New Panel()
+    panelUSB.Name = "panelUSB"
+    panelUSB.BorderStyle = BorderStyle.FixedSingle
+    panelUSB.Width = 85
+    panelUSB.Height = 100
+    panelUSB.Left = 315
+    panelUSB.Top = lblUSB.Bottom + 3
+    panelUSB.AutoScroll = True
+    tabMediaCreation.Controls.Add(panelUSB)
+
+    usbCheckBoxes = New List(Of CheckBox)()
+
+    ' === Barre de progression ===
+    progressMedia = New ProgressBar()
+    progressMedia.Width = 370
+    progressMedia.Height = 16
+    progressMedia.Top = btnCancelMedia.Bottom + 5
+    progressMedia.Left = (421 - progressMedia.Width) \ 2
+    progressMedia.Style = ProgressBarStyle.Blocks
+    tabMediaCreation.Controls.Add(progressMedia)
+
+    ' === Zone de log ===
+    txtMediaLog = New TextBox()
+    txtMediaLog.Multiline = True
+    txtMediaLog.ScrollBars = ScrollBars.Vertical
+    txtMediaLog.Width = 400
+    txtMediaLog.Top = progressMedia.Bottom + 5
+    txtMediaLog.Left = (421 - txtMediaLog.Width) \ 2
+    txtMediaLog.Height = tabMediaCreation.Height - txtMediaLog.Top - 20
+    txtMediaLog.ReadOnly = True
+    txtMediaLog.Font = New Font("Consolas", 9)
+    txtMediaLog.ForeColor = Color.DarkGreen
+    tabMediaCreation.Controls.Add(txtMediaLog)
+
+    ' === Détection initiale des clés USB ===
+    DetectUSBDrives()
+End Sub
+
+' =====================================
+' === DÉTECTION DES CLÉS USB ===
+' =====================================
+Private Sub DetectUSBDrives()
+    Dim panelUSB = tabMediaCreation.Controls.Find("panelUSB", True).FirstOrDefault()
+    If panelUSB Is Nothing Then Return
+    panelUSB.Controls.Clear()
+    usbCheckBoxes.Clear()
+
+    For Each drive In DriveInfo.GetDrives()
+        If drive.DriveType = DriveType.Removable AndAlso drive.IsReady Then
+            Dim chk As New CheckBox()
+            chk.Text = drive.Name
+            chk.AutoSize = True
+            chk.Tag = drive
+            chk.Checked = False
+            AddHandler chk.CheckedChanged, Sub(sender, e)
+                                               Dim cb = DirectCast(sender, CheckBox)
+                                               If cb.Checked Then
+                                                   For Each c In usbCheckBoxes
+                                                       If c IsNot cb Then c.Checked = False
+                                                   Next
+                                               End If
+                                           End Sub
+            panelUSB.Controls.Add(chk)
+            usbCheckBoxes.Add(chk)
+        End If
+    Next
+End Sub
+
+' =====================================
+' === LOG UTILITAIRE ===
+' =====================================
+Private Sub LogMedia(message As String)
+    If txtMediaLog.InvokeRequired Then
+        txtMediaLog.Invoke(Sub() LogMedia(message))
+    Else
+        txtMediaLog.AppendText($"{Date.Now:HH:mm:ss} {message}{Environment.NewLine}")
+        txtMediaLog.SelectionStart = txtMediaLog.TextLength
+        txtMediaLog.ScrollToCaret()
+    End If
+End Sub
+
+' =====================================
+' === TÉLÉCHARGEMENT DE L'ISO ===
+' =====================================
+Private Async Function DownloadISOAsync() As Task(Of String)
+    Dim version = cbVersion.SelectedItem.ToString()
+    Dim arch = cbArch.SelectedItem.ToString()
+
+    Dim fileName As String = ""
+    If version = "Windows 11" Then
+        fileName = "Windows_11.iso"
+    ElseIf version = "Windows 10" AndAlso arch.Contains("64") Then
+        fileName = "Windows_10_x64.iso"
+    Else
+        fileName = "Windows_10_x86.iso"
+    End If
+
+    Dim savePath = Path.Combine(Application.StartupPath, fileName)
+    Dim url As String = "" ' 🔗 à remplacer par ton lien plus tard
+
+    LogMedia($"⏳ Téléchargement de {fileName}...")
+
+    Try
+        ' === Méthode WebClient ===
+        Using wc As New WebClient()
+            AddHandler wc.DownloadProgressChanged, Sub(s, e)
+                                                       progressMedia.Value = e.ProgressPercentage
+                                                   End Sub
+            Await wc.DownloadFileTaskAsync(New Uri(url), savePath)
+        End Using
+        LogMedia("✅ Téléchargement terminé (WebClient).")
+        Return savePath
+    Catch ex1 As Exception
+        LogMedia("⚠️ WebClient a échoué : " & ex1.Message)
+        LogMedia("🔄 Tentative avec HttpClient...")
+        Try
+            ' === Méthode HttpClient ===
+            Using http As New HttpClient()
+                Dim response = Await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead)
+                response.EnsureSuccessStatusCode()
+                Using fs = New FileStream(savePath, FileMode.Create, FileAccess.Write, FileShare.None)
+                    Await response.Content.CopyToAsync(fs)
+                End Using
+            End Using
+            LogMedia("✅ Téléchargement terminé (HttpClient).")
+            Return savePath
+        Catch ex2 As Exception
+            LogMedia("❌ Échec complet du téléchargement : " & ex2.Message)
+            Return Nothing
+        End Try
+    End Try
+End Function

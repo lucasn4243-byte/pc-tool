@@ -1,0 +1,139 @@
+txtMediaLogInfo.Text = ""
+If downloadInProgress Then
+    MessageBox.Show("Un téléchargement est déjà en cours.", "Info", MessageBoxButtons.OK, MessageBoxIcon.Information)
+    Return
+End If
+
+downloadInProgress = True
+cancelSource = New CancellationTokenSource()
+Dim token = cancelSource.Token
+
+Dim version As String = If(cbVersion IsNot Nothing AndAlso cbVersion.SelectedItem IsNot Nothing, cbVersion.SelectedItem.ToString(), "Windows 11")
+Dim arch As String = If(cbArch IsNot Nothing AndAlso cbArch.SelectedItem IsNot Nothing, cbArch.SelectedItem.ToString(), "x64 (64 bits)")
+
+Dim canonicalName = CanonicalISOName(version, arch)
+Dim savePath = Path.Combine(ISO_FOLDER, canonicalName)
+
+' URLs des ISO
+Dim isoUrl As String = ""
+If version.Contains("11")Then
+    isoUrl = "https://telecharger.techabeille.fr/ISO/Win10/Win10_22H2_French_x64v1.iso"
+Else
+
+    If arch.Contains("64") Then
+        isoUrl = "https://telecharger.techabeille.fr/ISO/Win10/Win10_22H2_French_x64v1.iso"
+    Else
+        isoUrl = "https://telecharger.techabeille.fr/ISO/Win10/Win10_22H2_French_x32v1.iso"
+    End If
+End If
+
+
+
+' Lock UI
+SetMediaUIEnabled(False)
+
+LogMedia($"⬇️ Téléchargement de {canonicalName}") 'LogMedia($"⬇️ Téléchargement de {canonicalName} vers  {savePath}")
+progressMedia.Value = 0
+progressMedia.Style = ProgressBarStyle.Continuous
+
+Dim success As Boolean = False
+Dim wasCancelled As Boolean = False
+Dim webClientRef As WebClient = Nothing
+
+' Tentative 1 : WebClient avec support annulation
+Try
+    webClientRef = New WebClient()
+    webClientRef.CachePolicy = New System.Net.Cache.RequestCachePolicy(System.Net.Cache.RequestCacheLevel.NoCacheNoStore)
+
+    ' Handler pour gérer l'annulation
+    Dim cancelHandler As EventHandler = Nothing
+    cancelHandler = Sub(s2, ev2)
+                        Try
+                            If webClientRef IsNot Nothing AndAlso webClientRef.IsBusy Then
+                                webClientRef.CancelAsync()
+                                LogMedia("⚠️ Annulation du téléchargement WebClient...")
+                            End If
+                        Catch
+                        End Try
+                    End Sub
+
+    AddHandler btnCancelMedia.Click, cancelHandler
+
+    AddHandler webClientRef.DownloadProgressChanged, Sub(s, ev)
+                                                         Try
+                                                             ' Vérifier si annulation demandée
+                                                             If token.IsCancellationRequested Then
+                                                                 webClientRef.CancelAsync()
+                                                                 Return
+                                                             End If
+
+                                                             If progressMedia.InvokeRequired Then
+                                                                 progressMedia.Invoke(Sub() progressMedia.Value = ev.ProgressPercentage)
+                                                             Else
+                                                                 progressMedia.Value = ev.ProgressPercentage
+                                                             End If
+                                                         Catch
+                                                         End Try
+                                                     End Sub
+
+    Try
+        Await webClientRef.DownloadFileTaskAsync(New Uri(isoUrl), savePath)
+        LogMedia("✅ Téléchargement terminé (WebClient)  " & canonicalName) ' ou & canonicalName ou & version & arch
+        success = True
+    Catch wex As WebException
+        If wex.Status = WebExceptionStatus.RequestCanceled Then
+            LogMedia("⚠️ Téléchargement annulé par l'utilisateur.")
+            wasCancelled = True
+    ' Supprimer le fichier partiel
+    Try
+        If File.Exists(savePath) Then File.Delete(savePath)
+        LogMedia("🧹 Fichier partiel supprimé.")
+    Catch
+    End Try
+Else
+
+    LogMedia("⚠️ WebClient échoué: " & wex.Message & " -> essai avec HttpClient")
+            ' Essayer HttpClient
+            Try
+                 DownloadWithHttpClientAsync(isoUrl, savePath, token)
+                success = True
+            Catch ex2 As OperationCanceledException
+                LogMedia("⚠️ Téléchargement annulé (HttpClient).")
+                wasCancelled = True
+                Try
+                    If File.Exists(savePath) Then File.Delete(savePath)
+                    LogMedia("🧹 Fichier partiel supprimé.")
+                Catch
+                End Try
+            Catch ex2 As Exception
+                LogMedia("❌ HttpClient échoué aussi : " & ex2.Message)
+            End Try
+        End If
+    Finally
+        RemoveHandler btnCancelMedia.Click, cancelHandler
+        If webClientRef IsNot Nothing Then
+            webClientRef.Dispose()
+            webClientRef = Nothing
+        End If
+    End Try
+
+Catch ex1 As Exception
+    LogMedia("❌ Erreur téléchargement : " & ex1.Message)
+End Try
+
+' === Cleanup UI ===
+SetMediaUIEnabled(True)
+progressMedia.Value = 0
+progressMedia.Style = ProgressBarStyle.Blocks
+
+' Force le rafraîchissement de l'interface
+Application.DoEvents()
+
+cancelSource = Nothing
+downloadInProgress = False
+
+' Message final si annulé
+If wasCancelled Then
+    MessageBox.Show("Le téléchargement a été annulé et le fichier partiel a été supprimé.",
+                  "Annulation", MessageBoxButtons.OK, MessageBoxIcon.Information)
+End If

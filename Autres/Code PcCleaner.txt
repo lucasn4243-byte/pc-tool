@@ -1,0 +1,1851 @@
+Imports System.IO
+Imports System.Management
+Imports System.Net
+Imports System.Net.Http
+Imports System.Security.Cryptography
+Imports System.Security.Policy
+Imports System.Text
+Imports System.Threading
+Imports System.Threading.Tasks
+Imports Microsoft.VisualBasic.Devices
+Imports Microsoft.Win32
+Imports Newtonsoft.Json
+
+
+
+
+Public Class Form1
+    Private tabRestore As TabPage
+    ' Variables globales
+    Private totalSizeBytes As Long = 0
+    Private Sub CenterLabel()
+        lblTitle.Left = (Me.ClientSize.Width - lblTitle.Width) \ 2
+    End Sub
+    Public Class SoftwareItem
+        Public Property Name As String
+        Public Property CurrentVersion As String
+        Public Property LatestVersion As String
+        Public Property InstallerUrl As String
+        Public Property Icon As Icon
+    End Class
+
+
+#Region "Minimisation bulle"
+    ' Quand on clique sur fermer la fenêtre principale
+
+    Private allowClose As Boolean = False
+
+    ' Double-clic sur l'icône pour réouvrir
+    Private Sub NotifyIcon1_DoubleClick(sender As Object, e As EventArgs) Handles NotifyIcon1.DoubleClick
+        Me.Show()
+        Me.WindowState = FormWindowState.Normal
+        NotifyIcon1.Visible = False
+    End Sub
+
+    ' Menu contextuel - Ouvrir
+    Private Sub tsmiOpen_Click(sender As Object, e As EventArgs) Handles tsmiOpen.Click
+        Me.Show()
+        Me.WindowState = FormWindowState.Normal
+        NotifyIcon1.Visible = False
+    End Sub
+
+    ' Menu contextuel - Quitter
+    Private Sub tsmiExit_Click(sender As Object, e As EventArgs) Handles tsmiExit.Click
+        allowClose = True   ' autorise la fermeture réelle
+        NotifyIcon1.Visible = False
+        Me.Close()          ' déclenche FormClosing mais ne sera pas annulé
+    End Sub
+
+    ' Optionnel : minimiser via bouton Réduire
+    Private Sub Form1_Resize(sender As Object, e As EventArgs) Handles Me.Resize
+        If Me.WindowState = FormWindowState.Minimized Then
+            Me.Hide()
+            NotifyIcon1.Visible = True
+            NotifyIcon1.ShowBalloonTip(1000, "PC Tool", "PC Tool est maintenant minimisée.", ToolTipIcon.Info)
+        End If
+    End Sub
+#End Region
+    Private tabRepair As TabPage
+
+#Region "Form1 Load"
+    ' ===========================
+    ' FORM LOAD
+    ' ===========================
+    Private Async Sub Form1_Load(sender As Object, e As EventArgs) Handles MyBase.Load
+
+        If tabRepair Is Nothing Then
+            tabRepair = New TabPage("Réparer Windows")
+
+
+            ' Ajouter la page en 5ème position
+            If tabMain.TabPages.Count >= 4 Then
+                tabMain.TabPages.Insert(4, tabRepair)
+            Else
+                tabMain.TabPages.Add(tabRepair)
+            End If
+        End If
+        InitRepairTab()
+        ' Charger les logiciels installés
+        installedSoft = GetInstalledSoftware()
+
+        ' Charger les dernières versions depuis le JSON GitHub
+        latestSoft = Await LoadLatestSoftwareAsync("https://raw.githubusercontent.com/Loucas42/lucascleaner-updates/refs/heads/main/software_updates.json")
+
+
+        ' Mettre à jour la liste visuelle
+        UpdateSoftwareList()
+
+
+        'FIN DU CODE LOAD FORM MISE A JOURS LOGICIEL
+
+        ' Création de la TabPage Restauration du système
+        tabRestore = New TabPage("Restauration du système")
+        tabMain.TabPages.Add(tabRestore)
+
+        ' Création des contrôles
+        Dim lbRestorePoints As New ListBox With {
+    .Name = "lbRestorePoints",
+    .Dock = DockStyle.Top,
+    .Height = 150
+}
+
+
+        Dim btnRestore As New Button With {
+    .Name = "btnRestore",
+    .Text = "Restaurer le système",
+    .Dock = DockStyle.Top,
+    .ForeColor = Color.Green ' ← Texte en vert
+}
+        Dim rtbRestoreLog As New RichTextBox With {
+    .Name = "rtbRestoreLog",
+    .Dock = DockStyle.Fill,
+    .ReadOnly = True
+}
+
+        ' Ajout des contrôles à la tab
+        tabRestore.Controls.Add(rtbRestoreLog)
+        tabRestore.Controls.Add(btnRestore)
+        tabRestore.Controls.Add(lbRestorePoints)
+
+        ' Assignation des événements
+        AddHandler btnRestore.Click, AddressOf btnRestore_Click
+
+        ' Charger les points de restauration
+        LoadRestorePoints(lbRestorePoints, rtbRestoreLog)
+
+        ' Supprimer les onglets s'ils existent déjà
+        If tabMain.TabPages.Contains(tabRestore) Then tabMain.TabPages.Remove(tabRestore)
+        If tabMain.TabPages.Contains(TabPage7) Then tabMain.TabPages.Remove(TabPage7)
+
+        ' Ajouter Restauration du système avant dernier
+        tabMain.TabPages.Insert(tabMain.TabPages.Count, tabRestore) ' temporaire à la fin
+        ' Ajouter Anti Spyware en dernier
+        tabMain.TabPages.Add(TabPage7)
+
+        ' Déplacer Restauration du système avant dernier
+        tabMain.TabPages.Remove(tabRestore)
+        tabMain.TabPages.Insert(tabMain.TabPages.Count - 1, tabRestore)
+
+
+
+
+
+
+        InitAntivirusTab()
+        NotifyIcon1.ContextMenuStrip = cmsTrayMenu
+
+        lblSystemInfo.ForeColor = Color.Blue
+
+        CenterLabel()
+        ' Empêche le redimensionnement
+        Me.FormBorderStyle = FormBorderStyle.FixedSingle
+        Me.MaximizeBox = False
+        Me.MinimizeBox = True
+
+        ' Registre : désactive les boutons Nettoyer et Sauvegarder
+        btnCleanRegistry.Enabled = False
+        btnBackupRegistry.Enabled = False
+
+        ' Affiche les infos système en bas
+        lblSystemInfo.Text = GetSystemInfo()
+
+        ' Désactive la désinstallation tant qu'aucune sélection
+        btnUninstallProgram.Enabled = False
+    End Sub
+
+#End Region
+
+
+    ' ===========================
+    ' ONGLET NETTOYAGE FICHIERS
+    ' ===========================
+#Region "Nettoyage Fichiers"
+
+    Private Sub btnAnalyze_Click(sender As Object, e As EventArgs) Handles btnAnalyze.Click
+        txtLog.Clear()
+        progressClean.Value = 0
+        totalSizeBytes = 0
+
+        Dim totalTasks As Integer = 0
+        If chkTemp.Checked Then totalTasks += 1
+        If chkRecycle.Checked Then totalTasks += 1
+        If chkCache.Checked Then totalTasks += 1
+
+        If totalTasks = 0 Then
+            MessageBox.Show("Veuillez sélectionner au moins une option.", "PC Tool", MessageBoxButtons.OK, MessageBoxIcon.Warning)
+            txtLog.Text = "----------------------------------------------------      En attente      -------------------------------------------------"
+            Exit Sub
+        End If
+
+        Dim currentTask As Integer = 0
+
+        If chkTemp.Checked Then
+            AnalyzeTemp()
+            currentTask += 1
+            progressClean.Value = CInt((currentTask / totalTasks) * 100)
+        End If
+
+        If chkRecycle.Checked Then
+            AnalyzeRecycleBin()
+            currentTask += 1
+            progressClean.Value = CInt((currentTask / totalTasks) * 100)
+        End If
+
+        If chkCache.Checked Then
+            AnalyzeBrowserCache()
+            currentTask += 1
+            progressClean.Value = CInt((currentTask / totalTasks) * 100)
+        End If
+
+        progressClean.Value = 100
+        Dim sizeText As String = FormatSize(totalSizeBytes)
+        txtLog.AppendText(Environment.NewLine & "💾 Taille totale estimée à nettoyer : " & sizeText & Environment.NewLine)
+
+        MessageBox.Show("Analyse terminée !" & vbCrLf & "Espace potentiellement libérable : " & sizeText,
+                        "PC Tool", MessageBoxButtons.OK, MessageBoxIcon.Information)
+    End Sub
+
+    Private Sub btnClean_Click(sender As Object, e As EventArgs) Handles btnClean.Click
+        txtLog.Clear()
+        progressClean.Value = 0
+
+        Dim totalTasks As Integer = 0
+        If chkTemp.Checked Then totalTasks += 1
+        If chkRecycle.Checked Then totalTasks += 1
+        If chkCache.Checked Then totalTasks += 1
+
+        If totalTasks = 0 Then
+            MessageBox.Show("Veuillez sélectionner au moins une option.", "PC Tool", MessageBoxButtons.OK, MessageBoxIcon.Warning)
+            Exit Sub
+        End If
+
+        Dim currentTask As Integer = 0
+
+        If chkTemp.Checked Then
+            CleanTemp()
+            currentTask += 1
+            progressClean.Value = CInt((currentTask / totalTasks) * 100)
+        End If
+
+        If chkRecycle.Checked Then
+            CleanRecycleBin()
+            currentTask += 1
+            progressClean.Value = CInt((currentTask / totalTasks) * 100)
+        End If
+
+        If chkCache.Checked Then
+            CleanBrowserCache()
+            currentTask += 1
+            progressClean.Value = CInt((currentTask / totalTasks) * 100)
+        End If
+
+        progressClean.Value = 100
+        txtLog.ForeColor = Color.Green
+        MessageBox.Show("Nettoyage terminé !", "PC Tool", MessageBoxButtons.OK, MessageBoxIcon.Information)
+
+
+    End Sub
+
+    ' Méthodes Nettoyage
+    Private Sub CleanTemp()
+        Dim tempPath As String = Path.GetTempPath()
+        For Each f As String In Directory.GetFiles(tempPath)
+            Try : File.Delete(f) : Catch : End Try
+        Next
+        For Each d As String In Directory.GetDirectories(tempPath)
+            Try : Directory.Delete(d, True) : Catch : End Try
+        Next
+        txtLog.AppendText("✔ Fichiers temporaires supprimés." & Environment.NewLine)
+    End Sub
+
+    Private Sub CleanRecycleBin()
+        Shell("cmd /c echo Y|PowerShell.exe Clear-RecycleBin -Force", AppWinStyle.Hide)
+        txtLog.AppendText("✔ Corbeille vidée." & Environment.NewLine)
+    End Sub
+
+    Private Sub CleanBrowserCache()
+        Dim chromeCache As String = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                                                 "Google\Chrome\User Data\Default\Cache")
+        If Directory.Exists(chromeCache) Then
+            Try
+                Directory.Delete(chromeCache, True)
+                txtLog.AppendText("✔ Cache Chrome supprimé." & Environment.NewLine)
+            Catch ex As Exception
+                txtLog.AppendText("⚠ Erreur : " & ex.Message & Environment.NewLine)
+            End Try
+        End If
+    End Sub
+
+    ' Méthodes Analyse
+    Private Sub AnalyzeTemp()
+        Dim tempPath As String = Path.GetTempPath()
+        For Each f As String In Directory.GetFiles(tempPath)
+            Try
+                Dim info As New FileInfo(f)
+                totalSizeBytes += info.Length
+            Catch : End Try
+        Next
+    End Sub
+
+    Private Sub AnalyzeRecycleBin()
+        txtLog.AppendText("ℹ Impossible de calculer la taille de la corbeille via .NET" & Environment.NewLine)
+    End Sub
+
+    Private Sub AnalyzeBrowserCache()
+        Dim chromeCache As String = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                                                 "Google\Chrome\User Data\Default\Cache")
+        If Directory.Exists(chromeCache) Then
+            For Each f As String In Directory.GetFiles(chromeCache, "*.*", SearchOption.AllDirectories)
+                Try
+                    totalSizeBytes += (New FileInfo(f)).Length
+                Catch : End Try
+            Next
+        End If
+    End Sub
+
+    Private Function FormatSize(bytes As Long) As String
+        If bytes < 1024 Then Return bytes & " o"
+        If bytes < 1048576 Then Return (bytes / 1024).ToString("0.00") & " Ko"
+        If bytes < 1073741824 Then Return (bytes / 1048576).ToString("0.00") & " Mo"
+        Return (bytes / 1073741824).ToString("0.00") & " Go"
+    End Function
+
+#End Region
+
+    ' ===========================
+    ' ONGLET REGISTRE
+    ' ===========================
+#Region "Nettoyage Registre"
+
+    Private Sub btnAnalyzeRegistry_Click(sender As Object, e As EventArgs) Handles btnAnalyzeRegistry.Click
+        lstRegistry.Items.Clear()
+        progressRegistry.Value = 0
+        lblRegInfo.Text = "Analyse en cours..."
+
+        Dim count As Integer = 0
+        Dim runKey As String = "Software\Microsoft\Windows\CurrentVersion\Run"
+
+        Try
+            Using key As RegistryKey = Registry.CurrentUser.OpenSubKey(runKey, False)
+                If key IsNot Nothing Then
+                    For Each valueName In key.GetValueNames()
+                        Dim valueData As String = key.GetValue(valueName).ToString()
+                        If Not File.Exists(valueData) Then
+                            lstRegistry.Items.Add("Entrée invalide : " & valueName & " → " & valueData)
+                            count += 1
+                        End If
+                    Next
+                End If
+            End Using
+        Catch ex As Exception
+            lstRegistry.Items.Add("⚠ Erreur : " & ex.Message)
+        End Try
+
+        lblRegInfo.Text = "Analyse terminée. " & count & " entrées invalides trouvées."
+        progressRegistry.Value = 100
+
+        btnCleanRegistry.Enabled = True
+        btnBackupRegistry.Enabled = True
+    End Sub
+
+    Private Sub btnCleanRegistry_Click(sender As Object, e As EventArgs) Handles btnCleanRegistry.Click
+        Dim runKey As String = "Software\Microsoft\Windows\CurrentVersion\Run"
+        Dim deletedCount As Integer = 0
+
+        Try
+            Using key As RegistryKey = Registry.CurrentUser.OpenSubKey(runKey, True)
+                If key IsNot Nothing Then
+                    For Each valueName In key.GetValueNames()
+                        Dim valueData As String = key.GetValue(valueName).ToString()
+                        If Not File.Exists(valueData) Then
+                            key.DeleteValue(valueName)
+                            deletedCount += 1
+                        End If
+                    Next
+                End If
+            End Using
+
+            MessageBox.Show("✔ Nettoyage du registre terminé !" & vbCrLf & deletedCount & " entrées supprimées.",
+                            "PC Tool", MessageBoxButtons.OK, MessageBoxIcon.Information)
+
+            lstRegistry.Items.Clear()
+            lblRegInfo.Text = "Registre nettoyé."
+            btnCleanRegistry.Enabled = False
+            btnBackupRegistry.Enabled = False
+
+        Catch ex As Exception
+            MessageBox.Show("⚠ Erreur : " & ex.Message, "PC Tool", MessageBoxButtons.OK, MessageBoxIcon.Error)
+        End Try
+    End Sub
+
+    Private Sub btnBackupRegistry_Click(sender As Object, e As EventArgs) Handles btnBackupRegistry.Click
+        Try
+            Dim saveDlg As New SaveFileDialog()
+            saveDlg.Filter = "Fichier registre (*.reg)|*.reg"
+            saveDlg.Title = "Sauvegarder le registre"
+            saveDlg.FileName = "LucasCleaner_RegBackup.reg"
+
+            If saveDlg.ShowDialog() = DialogResult.OK Then
+                Dim backupPath As String = saveDlg.FileName
+                Process.Start("regedit.exe", "/e """ & backupPath & """ HKCU\Software\Microsoft\Windows\CurrentVersion\Run")
+                MessageBox.Show("Sauvegarde créée : " & backupPath, "PC Tool", MessageBoxButtons.OK, MessageBoxIcon.Information)
+            Else
+                MessageBox.Show("Sauvegarde annulée.", "PC Tool", MessageBoxButtons.OK, MessageBoxIcon.Information)
+            End If
+
+        Catch ex As Exception
+            MessageBox.Show("⚠ Erreur lors de la sauvegarde : " & ex.Message)
+        End Try
+    End Sub
+
+#End Region
+
+    ' ===========================
+    ' ONGLET DESINSTALLEUR
+    ' ===========================
+#Region "Désinstalleur complet avec recherche"
+
+    ' Liste en mémoire de tous les programmes installés
+    Private allPrograms As New List(Of ListViewItem)
+
+    ' Charger tous les programmes installés en mémoire
+    Private Sub LoadInstalledPrograms()
+        allPrograms.Clear()
+        lvPrograms.BeginUpdate()
+        lvPrograms.Items.Clear()
+        imgPrograms.Images.Clear()
+        lvPrograms.LargeImageList = imgPrograms
+
+        Dim keys As String() = {
+        "SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+        "SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"
+    }
+        Dim hives As RegistryKey() = {Registry.CurrentUser, Registry.LocalMachine}
+
+        For Each hive In hives
+            For Each keyPath In keys
+                Try
+                    Using key As RegistryKey = hive.OpenSubKey(keyPath)
+                        If key IsNot Nothing Then
+                            For Each subKeyName As String In key.GetSubKeyNames()
+                                Try
+                                    Using subKey As RegistryKey = key.OpenSubKey(subKeyName)
+                                        If subKey IsNot Nothing Then
+                                            Dim displayName As String = TryCast(subKey.GetValue("DisplayName"), String)
+                                            If String.IsNullOrEmpty(displayName) Then Continue For
+
+                                            Dim displayVersion As String = TryCast(subKey.GetValue("DisplayVersion"), String)
+                                            If displayVersion Is Nothing Then displayVersion = ""
+
+                                            Dim publisher As String = TryCast(subKey.GetValue("Publisher"), String)
+                                            If publisher Is Nothing Then publisher = ""
+
+                                            Dim uninstallString As String = TryCast(subKey.GetValue("UninstallString"), String)
+                                            If uninstallString Is Nothing Then uninstallString = ""
+
+                                            Dim item As New ListViewItem(displayName)
+                                            item.SubItems.Add(displayVersion)
+                                            item.SubItems.Add(publisher)
+                                            item.SubItems.Add(uninstallString)
+                                            item.Tag = uninstallString
+
+                                            ' Icône du programme
+                                            Try
+                                                If uninstallString <> "" Then
+                                                    Dim exePath As String = uninstallString.Split(" "c)(0).Replace("""", "")
+                                                    If File.Exists(exePath) Then
+                                                        Dim icon As Icon = Icon.ExtractAssociatedIcon(exePath)
+                                                        If Not imgPrograms.Images.ContainsKey(displayName) Then
+                                                            imgPrograms.Images.Add(displayName, icon)
+                                                        End If
+                                                        item.ImageKey = displayName
+                                                    End If
+                                                End If
+                                            Catch
+                                                ' Ignore si pas d'icône
+                                            End Try
+
+                                            allPrograms.Add(item)
+                                        End If
+                                    End Using
+                                Catch
+                                    ' Ignore erreurs sous-clé
+                                End Try
+                            Next
+                        End If
+                    End Using
+                Catch
+                    ' Ignore erreurs clé
+                End Try
+            Next
+        Next
+
+        ' Afficher tous les programmes au départ
+        lvPrograms.Items.AddRange(allPrograms.ToArray())
+        lvPrograms.EndUpdate()
+    End Sub
+
+    ' Rafraîchir via bouton
+    Private Sub btnRefreshPrograms_Click(sender As Object, e As EventArgs) Handles btnRefreshPrograms.Click
+        LoadInstalledPrograms()
+    End Sub
+
+    ' Fonction pour désinstaller le programme sélectionné
+    Private Sub UninstallSelectedProgram()
+        If lvPrograms.SelectedItems.Count = 0 Then Exit Sub
+        Dim item As ListViewItem = lvPrograms.SelectedItems(0)
+        Dim uninstallCmd As String = TryCast(item.Tag, String)
+        If uninstallCmd Is Nothing Then uninstallCmd = ""
+
+        If uninstallCmd <> "" Then
+            Try
+                Process.Start("cmd", "/c " & uninstallCmd)
+            Catch ex As Exception
+                MessageBox.Show("Impossible de lancer la désinstallation : " & ex.Message)
+            End Try
+        End If
+    End Sub
+
+    ' Bouton Désinstaller
+    Private Sub btnUninstallProgram_Click(sender As Object, e As EventArgs) Handles btnUninstallProgram.Click
+        UninstallSelectedProgram()
+    End Sub
+
+    ' Double-clic sur ListView pour désinstaller
+    Private Sub lvPrograms_DoubleClick(sender As Object, e As EventArgs) Handles lvPrograms.DoubleClick
+        UninstallSelectedProgram()
+    End Sub
+
+    ' Activer/Désactiver le bouton Désinstaller selon la sélection
+    Private Sub lvPrograms_SelectedIndexChanged(sender As Object, e As EventArgs) Handles lvPrograms.SelectedIndexChanged
+        btnUninstallProgram.Enabled = (lvPrograms.SelectedItems.Count > 0)
+    End Sub
+
+
+    ' Recherche dynamique dans la ListView
+    Private Sub txtSearchPrograms_TextChanged(sender As Object, e As EventArgs) Handles txtSearchPrograms.TextChanged
+        Dim searchText As String = txtSearchPrograms.Text.ToLower()
+        lvPrograms.BeginUpdate()
+        lvPrograms.Items.Clear()
+
+        For Each item As ListViewItem In allPrograms
+            If item.Text.ToLower().Contains(searchText) Then
+                lvPrograms.Items.Add(item)
+            End If
+        Next
+
+        lvPrograms.EndUpdate()
+    End Sub
+
+#End Region
+
+
+
+#Region "InfoSystem"
+
+    ' ===========================
+    ' INFOS SYSTEME
+    ' ===========================
+
+
+    Private Function GetSystemInfo() As String
+        Dim osInfo As String = ""
+        Dim processor As String = ""
+        Dim ram As String = ""
+        Dim gpu As String = ""
+
+        ' Windows
+        Try
+            Dim os = Environment.OSVersion
+            Dim osName As String = "Windows"
+            If os.Version.Major = 10 Then osName = "Windows 10"
+            If os.Version.Major = 11 Then osName = "Windows 11"
+            Dim arch As String = If(Environment.Is64BitOperatingSystem, "64 bit", "32 bit")
+            osInfo = osName & " " & arch
+        Catch : osInfo = "Windows (inconnu)" : End Try
+
+        ' CPU
+        Try
+            Dim searcher As New ManagementObjectSearcher("select Name from Win32_Processor")
+            For Each obj As ManagementObject In searcher.Get()
+                processor = obj("Name").ToString()
+                Exit For
+            Next
+        Catch : processor = "CPU inconnu" : End Try
+
+        ' RAM
+        Try
+            Dim c As New ComputerInfo()
+            ram = Math.Round(c.TotalPhysicalMemory / 1024 / 1024 / 1024, 2) & " Go"
+        Catch : ram = "RAM inconnue" : End Try
+
+        ' GPU
+        Try
+            Dim searcher As New ManagementObjectSearcher("select Name from Win32_VideoController")
+            For Each obj As ManagementObject In searcher.Get()
+                gpu = obj("Name").ToString()
+                Exit For
+            Next
+        Catch : gpu = "GPU inconnu" : End Try
+
+        Return $"OS: {osInfo} | CPU: {processor} | RAM: {ram} | GPU: {gpu}"
+    End Function
+#End Region
+#Region "Démarrage"
+
+    ' Charger tous les programmes du démarrage
+    Private Sub LoadStartupPrograms()
+        lvStartup.BeginUpdate()
+        lvStartup.Items.Clear()
+        imgListStartup.Images.Clear()
+        lvStartup.LargeImageList = imgListStartup
+
+        Dim keys As String() = {
+            "SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
+            "SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce"
+        }
+
+        Dim hives As RegistryKey() = {Registry.CurrentUser, Registry.LocalMachine}
+
+        For Each hive In hives
+            For Each keyPath In keys
+                Try
+                    Using key As RegistryKey = hive.OpenSubKey(keyPath, True)
+                        If key IsNot Nothing Then
+                            For Each valueName As String In key.GetValueNames()
+                                Dim valueData As String = key.GetValue(valueName).ToString()
+                                Dim exePath As String = valueData.Split(" "c)(0).Replace("""", "")
+                                Dim enabled As String = If(File.Exists(exePath), "Oui", "Non")
+
+                                Dim item As New ListViewItem(valueName)
+                                item.SubItems.Add(exePath)
+                                item.SubItems.Add(enabled)
+
+                                ' Stocke Hive, chemin de la clé, nom de la valeur, valeur complète
+                                item.Tag = New Tuple(Of RegistryKey, String, String, String)(hive, keyPath, valueName, valueData)
+
+                                ' Récupération icône
+                                Try
+                                    If File.Exists(exePath) Then
+                                        Dim icon As Icon = Icon.ExtractAssociatedIcon(exePath)
+                                        imgListStartup.Images.Add(valueName, icon)
+                                        item.ImageIndex = imgListStartup.Images.IndexOfKey(valueName)
+                                    End If
+                                Catch : End Try
+
+                                lvStartup.Items.Add(item)
+                            Next
+                        End If
+                    End Using
+                Catch : End Try
+            Next
+        Next
+
+        lvStartup.EndUpdate()
+    End Sub
+
+    ' Rafraîchir la liste via bouton
+    Private Sub btnRefreshStartup_Click(sender As Object, e As EventArgs) Handles btnRefreshStartup.Click
+        LoadStartupPrograms()
+    End Sub
+
+    ' Activer le programme sélectionné
+    Private Sub btnEnable_Click(sender As Object, e As EventArgs) Handles btnEnable.Click
+        If lvStartup.SelectedItems.Count = 0 Then Exit Sub
+        Dim item As ListViewItem = lvStartup.SelectedItems(0)
+        Dim tag = CType(item.Tag, Tuple(Of RegistryKey, String, String, String))
+        Dim hive As RegistryKey = tag.Item1
+        Dim keyPath As String = tag.Item2
+        Dim valueName As String = tag.Item3
+        Dim valueData As String = tag.Item4
+
+        Try
+            Using key As RegistryKey = hive.OpenSubKey(keyPath, True)
+                key.SetValue(valueName, valueData)
+            End Using
+            item.SubItems(2).Text = "Oui"
+            UpdateButtons()
+        Catch ex As Exception
+            MessageBox.Show("Erreur : " & ex.Message)
+        End Try
+    End Sub
+
+    ' Désactiver le programme sélectionné
+    Private Sub btnDisable_Click(sender As Object, e As EventArgs) Handles btnDisable.Click
+        If lvStartup.SelectedItems.Count = 0 Then Exit Sub
+        Dim item As ListViewItem = lvStartup.SelectedItems(0)
+        Dim tag = CType(item.Tag, Tuple(Of RegistryKey, String, String, String))
+        Dim hive As RegistryKey = tag.Item1
+        Dim keyPath As String = tag.Item2
+        Dim valueName As String = tag.Item3
+
+        Try
+            Using key As RegistryKey = hive.OpenSubKey(keyPath, True)
+                key.DeleteValue(valueName)
+            End Using
+            item.SubItems(2).Text = "Non"
+            UpdateButtons()
+        Catch ex As Exception
+            MessageBox.Show("Erreur : " & ex.Message)
+        End Try
+    End Sub
+
+    ' Effacer complètement le programme sélectionné
+    Private Sub btnDelete_Click(sender As Object, e As EventArgs) Handles btnDelete.Click
+        If lvStartup.SelectedItems.Count = 0 Then Exit Sub
+        Dim item As ListViewItem = lvStartup.SelectedItems(0)
+        Dim tag = CType(item.Tag, Tuple(Of RegistryKey, String, String, String))
+        Dim hive As RegistryKey = tag.Item1
+        Dim keyPath As String = tag.Item2
+        Dim valueName As String = tag.Item3
+
+        If MessageBox.Show("Voulez-vous vraiment supprimer ce programme du démarrage ?", "PC Tool",
+                           MessageBoxButtons.YesNo, MessageBoxIcon.Warning) = DialogResult.Yes Then
+            Try
+                Using key As RegistryKey = hive.OpenSubKey(keyPath, True)
+                    key.DeleteValue(valueName)
+                End Using
+                lvStartup.Items.Remove(item)
+                UpdateButtons()
+            Catch ex As Exception
+                MessageBox.Show("Erreur : " & ex.Message)
+            End Try
+        End If
+    End Sub
+
+    ' Met à jour l'état des boutons selon la sélection
+    Private Sub lvStartup_SelectedIndexChanged(sender As Object, e As EventArgs) Handles lvStartup.SelectedIndexChanged
+        UpdateButtons()
+    End Sub
+
+    Private Sub UpdateButtons()
+        If lvStartup.SelectedItems.Count = 0 Then
+            btnEnable.Enabled = False
+            btnDisable.Enabled = False
+            btnDelete.Enabled = False
+        Else
+            Dim item As ListViewItem = lvStartup.SelectedItems(0)
+            btnEnable.Enabled = (item.SubItems(2).Text = "Non")
+            btnDisable.Enabled = (item.SubItems(2).Text = "Oui")
+            btnDelete.Enabled = True
+        End If
+    End Sub
+
+    ' Double-clic pour activer/désactiver
+    Private Sub lvStartup_DoubleClick(sender As Object, e As EventArgs) Handles lvStartup.DoubleClick
+        If lvStartup.SelectedItems.Count = 0 Then Exit Sub
+        Dim item As ListViewItem = lvStartup.SelectedItems(0)
+        If item.SubItems(2).Text = "Oui" Then
+            btnDisable.PerformClick()
+        Else
+            btnEnable.PerformClick()
+        End If
+    End Sub
+#End Region
+
+#Region "TabMain"
+    ' Rafraîchissement automatique à l'ouverture de l'onglet
+    Private Sub tabMain_SelectedIndexChanged(sender As Object, e As EventArgs) Handles tabMain.SelectedIndexChanged
+        If tabMain.SelectedTab.Text = "Démarrage Windows" Then
+            LoadStartupPrograms()
+        End If
+        If tabMain.SelectedTab.Text = "Effaceur de disque" Then
+            LoadEraseDrives()
+            pbEraseProgress.Value = 0
+        End If
+
+
+        If tabMain.SelectedTab.Text = "Désinstalleur de programme" Then
+            LoadInstalledPrograms()
+        End If
+        If tabMain.SelectedTab.Text = "Analyse de disque" Then
+            LoadAvailableDisks()
+            pbDiskProgress.Value = 0
+        End If
+
+    End Sub
+#End Region
+#Region "Analyse Disque Dur avec Annulation"
+
+    ' Process en cours
+    Private currentProcess As Process = Nothing
+    Private isScanCancelled As Boolean = False
+
+    Private Sub LoadAvailableDisks()
+        clbDisks.Items.Clear()
+        For Each drive As DriveInfo In DriveInfo.GetDrives()
+            ' Inclure disques fixes et amovibles (USB)
+            If drive.DriveType = DriveType.Fixed Or drive.DriveType = DriveType.Removable Then
+                clbDisks.Items.Add(drive.Name & " (" & drive.VolumeLabel & ")", False)
+            End If
+        Next
+    End Sub
+
+    Private Async Sub btnScanDisks_Click(sender As Object, e As EventArgs) Handles btnScanDisks.Click
+        txtDiskOutput.Clear()
+        pbDiskProgress.Value = 0
+        isScanCancelled = False
+
+        ' Vérifications
+        If clbDisks.CheckedItems.Count = 0 Then
+            MessageBox.Show("Sélectionnez au moins un disque à analyser.", "Analyse Disque", MessageBoxButtons.OK, MessageBoxIcon.Warning)
+            txtDiskOutput.Text = "-------------------------------------------------      En attente      ----------------------------------------------"
+            Exit Sub
+        End If
+        If Not (rbScanOnly.Checked Or rbRepair.Checked Or rbRepairAndRecover.Checked) Then
+            MessageBox.Show("Veuillez sélectionner une option d'analyse avant de démarrer.", "Analyse Disque", MessageBoxButtons.OK, MessageBoxIcon.Warning)
+            txtDiskOutput.Text = "-------------------------------------------------      En attente      ----------------------------------------------"
+            Exit Sub
+        End If
+
+        ' Déterminer l'option
+        Dim chkdskOption As String = ""
+        If rbRepair.Checked Then
+            chkdskOption = "/f"
+        ElseIf rbRepairAndRecover.Checked Then
+            chkdskOption = "/r"
+        End If
+
+        ' Initialiser ProgressBar
+        pbDiskProgress.Minimum = 0
+        pbDiskProgress.Maximum = clbDisks.CheckedItems.Count
+        pbDiskProgress.Value = 0
+
+        ' Boucle sur les disques sélectionnés
+        For Each item In clbDisks.CheckedItems
+            If isScanCancelled Then
+                txtDiskOutput.AppendText("Analyse annulée par l'utilisateur." & Environment.NewLine)
+                Exit For
+            End If
+
+            Dim driveLetter As String = item.ToString().Split(" "c)(0).TrimEnd("\"c)
+            txtDiskOutput.AppendText("Analyse du disque " & driveLetter & "..." & Environment.NewLine)
+
+            Try
+                Dim psi As New ProcessStartInfo()
+                psi.FileName = "cmd.exe"
+                psi.Arguments = "/c chkdsk " & driveLetter & " " & chkdskOption
+                psi.RedirectStandardOutput = True
+                psi.UseShellExecute = False
+                psi.CreateNoWindow = True
+
+                currentProcess = Process.Start(psi)
+
+                ' Lire la sortie ligne par ligne
+                While Not currentProcess.StandardOutput.EndOfStream
+                    If isScanCancelled Then
+                        Try
+                            currentProcess.Kill()
+                        Catch
+                        End Try
+                        txtDiskOutput.AppendText("Analyse annulée." & Environment.NewLine)
+                        Exit For
+                    End If
+
+                    Dim line As String = Await currentProcess.StandardOutput.ReadLineAsync()
+                    txtDiskOutput.AppendText(line & Environment.NewLine)
+                    txtDiskOutput.SelectionStart = txtDiskOutput.Text.Length
+                    txtDiskOutput.ScrollToCaret()
+                    Application.DoEvents()
+                End While
+
+                If Not isScanCancelled Then
+                    currentProcess.WaitForExit()
+                    txtDiskOutput.AppendText("Analyse terminée pour " & driveLetter & Environment.NewLine & Environment.NewLine)
+                End If
+
+            Catch ex As Exception
+                txtDiskOutput.AppendText("Erreur lors de l'analyse de " & driveLetter & ": " & ex.Message & Environment.NewLine)
+            End Try
+
+            pbDiskProgress.Value += 1
+        Next
+
+        currentProcess = Nothing
+    End Sub
+
+    ' Bouton Annuler
+    Private Sub btnCancelScan_Click(sender As Object, e As EventArgs) Handles btnCancelScan.Click
+        isScanCancelled = True
+        If currentProcess IsNot Nothing AndAlso Not currentProcess.HasExited Then
+            Try
+                currentProcess.Kill()
+            Catch
+            End Try
+        End If
+    End Sub
+
+#End Region
+
+#Region "Effaceur de Disque avec ComboBox"
+
+    Private eraseProcess As Process = Nothing
+    Private isEraseCancelled As Boolean = False
+
+    ' Charger les disques disponibles et options ComboBox
+    Private Sub LoadEraseDrives()
+        clbEraseDrives.Items.Clear()
+        For Each drive As DriveInfo In DriveInfo.GetDrives()
+            ' Inclure disques fixes et amovibles
+            If drive.DriveType = DriveType.Fixed Or drive.DriveType = DriveType.Removable Then
+                clbEraseDrives.Items.Add(drive.Name & " (" & drive.VolumeLabel & ")", False)
+            End If
+        Next
+
+        ' Options d'effacement
+        cbEraseType.Items.Clear()
+        cbEraseType.Items.Add("Espace libre seulement")
+        cbEraseType.Items.Add("Tout le lecteur")
+        cbEraseType.DropDownStyle = ComboBoxStyle.DropDownList ' Lecture seule
+        cbEraseType.SelectedIndex = 0
+
+        ' Options de sécurité
+        cbSecurityLevel.Items.Clear()
+        cbSecurityLevel.Items.Add("Simple (1 passage)")
+        cbSecurityLevel.Items.Add("Avancé (3 passages)")
+        cbSecurityLevel.Items.Add("Complexe (7 passages)")
+        cbSecurityLevel.Items.Add("Très complexe (35 passages)")
+        cbSecurityLevel.DropDownStyle = ComboBoxStyle.DropDownList ' Lecture seule
+        cbSecurityLevel.SelectedIndex = 0
+    End Sub
+
+    ' Démarrer l'effacement
+    Private Async Sub btnStartErase_Click(sender As Object, e As EventArgs) Handles btnStartErase.Click
+        txtEraseOutput.Clear()
+        pbEraseProgress.Value = 0
+        isEraseCancelled = False
+
+        ' Vérifications
+        If clbEraseDrives.CheckedItems.Count = 0 Then
+            MessageBox.Show("Sélectionnez au moins un disque.", "Effaceur de disque", MessageBoxButtons.OK, MessageBoxIcon.Warning)
+            txtEraseOutput.Text = "-------------------------------------------------      En attente      ----------------------------------------------"
+            Exit Sub
+        End If
+
+        If cbEraseType.SelectedIndex = -1 Then
+            MessageBox.Show("Sélectionnez le type d'effacement.", "Effaceur de disque", MessageBoxButtons.OK, MessageBoxIcon.Warning)
+            txtEraseOutput.Text = "-------------------------------------------------      En attente      ----------------------------------------------"
+            Exit Sub
+        End If
+
+        If cbSecurityLevel.SelectedIndex = -1 Then
+            MessageBox.Show("Sélectionnez le niveau de sécurité.", "Effaceur de disque", MessageBoxButtons.OK, MessageBoxIcon.Warning)
+            Exit Sub
+        End If
+
+        ' Nombre de passages
+        Dim passes As Integer = 1
+        Select Case cbSecurityLevel.SelectedItem.ToString()
+            Case "Simple (1 passage)" : passes = 1
+            Case "Avancé (3 passages)" : passes = 3
+            Case "Complexe (7 passages)" : passes = 7
+            Case "Très complexe (35 passages)" : passes = 35
+        End Select
+
+        ' Initialiser ProgressBar
+        pbEraseProgress.Minimum = 0
+        pbEraseProgress.Maximum = clbEraseDrives.CheckedItems.Count
+        pbEraseProgress.Value = 0
+
+        ' Boucle sur les disques sélectionnés
+        For Each item In clbEraseDrives.CheckedItems
+            If isEraseCancelled Then
+                txtEraseOutput.AppendText("Effacement annulé par l'utilisateur." & Environment.NewLine)
+                Exit For
+            End If
+
+            Dim driveLetter As String = item.ToString().Split(" "c)(0).TrimEnd("\"c)
+            txtEraseOutput.AppendText("Effacement du disque " & driveLetter & "..." & Environment.NewLine)
+
+            Try
+                If cbEraseType.SelectedItem.ToString() = "Espace libre seulement" Then
+                    ' Effacer seulement l'espace libre
+                    For i As Integer = 1 To passes
+                        txtEraseOutput.AppendText("Passage " & i & " sur " & passes & " pour " & driveLetter & Environment.NewLine)
+                        Dim psi As New ProcessStartInfo()
+                        psi.FileName = "cmd.exe"
+                        psi.Arguments = "/c cipher /w:" & driveLetter
+                        psi.RedirectStandardOutput = True
+                        psi.UseShellExecute = False
+                        psi.CreateNoWindow = True
+
+                        eraseProcess = Process.Start(psi)
+                        While Not eraseProcess.StandardOutput.EndOfStream
+                            Dim line As String = Await eraseProcess.StandardOutput.ReadLineAsync()
+                            txtEraseOutput.AppendText(line & Environment.NewLine)
+                            txtEraseOutput.SelectionStart = txtEraseOutput.Text.Length
+                            txtEraseOutput.ScrollToCaret()
+                            Application.DoEvents()
+                            If isEraseCancelled Then
+                                eraseProcess.Kill()
+                                txtEraseOutput.AppendText("Effacement annulé." & Environment.NewLine)
+                                Exit For
+                            End If
+                        End While
+                        eraseProcess.WaitForExit()
+                    Next
+                Else
+                    ' Effacement complet du disque
+
+                    Dim result As DialogResult
+                    result = MessageBox.Show("Attention : toutes les données du disque " & driveLetter & " seront effacées !" & vbCrLf & "Voulez-vous continuer ?",
+                                             "Confirmation", MessageBoxButtons.YesNo, MessageBoxIcon.Warning)
+
+                    If result = DialogResult.Yes Then
+                        ' Lancer l'effacement complet du disque
+                        txtEraseOutput.AppendText("Effacement du disque " & driveLetter & "..." & Environment.NewLine)
+                        ' ... ton code d'effacement ...
+                    Else
+                        txtEraseOutput.AppendText("Effacement annulé par l'utilisateur pour le disque " & driveLetter & "." & Environment.NewLine)
+                        Exit Sub ' Sortir ou passer au disque suivant
+
+                        txtEraseOutput.AppendText("Suppression totale du disque (toutes les données seront effacées)!" & Environment.NewLine)
+                    End If
+
+
+                    Dim psi As New ProcessStartInfo()
+                    psi.FileName = "cmd.exe"
+                    psi.Arguments = "/c format " & driveLetter & " /FS:NTFS /Q /Y"
+                    psi.RedirectStandardOutput = True
+                    psi.UseShellExecute = False
+                    psi.CreateNoWindow = True
+
+                    eraseProcess = Process.Start(psi)
+                    While Not eraseProcess.StandardOutput.EndOfStream
+                        Dim line As String = Await eraseProcess.StandardOutput.ReadLineAsync()
+                        txtEraseOutput.AppendText(line & Environment.NewLine)
+                        txtEraseOutput.SelectionStart = txtEraseOutput.Text.Length
+                        txtEraseOutput.ScrollToCaret()
+                        Application.DoEvents()
+                        If isEraseCancelled Then
+                            eraseProcess.Kill()
+                            txtEraseOutput.AppendText("Effacement annulé." & Environment.NewLine)
+                            Exit For
+                        End If
+                    End While
+                    eraseProcess.WaitForExit()
+                End If
+
+            Catch ex As Exception
+                txtEraseOutput.AppendText("Erreur lors de l'effacement de " & driveLetter & ": " & ex.Message & Environment.NewLine)
+            End Try
+
+            pbEraseProgress.Value += 1
+        Next
+
+        eraseProcess = Nothing
+    End Sub
+
+    ' Annuler effacement
+    Private Sub btnCancelErase_Click(sender As Object, e As EventArgs) Handles btnCancelErase.Click
+        isEraseCancelled = True
+        If eraseProcess IsNot Nothing AndAlso Not eraseProcess.HasExited Then
+            Try
+                eraseProcess.Kill()
+            Catch
+            End Try
+        End If
+    End Sub
+
+
+#End Region
+#Region "Antivirus / Spyware Scanner"
+
+    ' Variables partagées
+    Private cts As CancellationTokenSource = Nothing
+    Private httpClient As HttpClient = Nothing
+    Private scanLock As New Object()
+
+    'Dossier de quarantaine dans %AppData%\Roaming\LucasCleaner_Quarantine
+    Private quarantineFolder As String = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Pc Tool_Quarantine")
+
+    ' Extensions à scanner
+    Private ReadOnly scanExtensions As String() = {".exe", ".dll", ".scr", ".js", ".vbs", ".bat", ".ps1", ".msi", ".lnk"}
+
+    ' Initialisation (appelle dans Form1_Load si nécessaire)
+    Private Sub InitAntivirusTab()
+        ' Configure HttpClient
+        httpClient = New HttpClient()
+        ' Crée dossier quarantaine si absent
+        If Not Directory.Exists(quarantineFolder) Then
+            Try
+                Directory.CreateDirectory(quarantineFolder)
+            Catch ex As Exception
+                Log("Impossible de créer le dossier de quarantaine : " & ex.Message)
+            End Try
+        End If
+
+        ' Configure ListView si besoin (si pas fait dans designer)
+        If lvScanResults.Columns.Count = 0 Then
+            lvScanResults.View = View.Details
+            lvScanResults.FullRowSelect = True
+            lvScanResults.Columns.Add("Fichier", 420)
+            lvScanResults.Columns.Add("SHA256", 220)
+            lvScanResults.Columns.Add("Local", 100)
+            lvScanResults.Columns.Add("VirusTotal", 120)
+            lvScanResults.Columns.Add("Action", 100)
+        End If
+
+        btnScanCancel.Enabled = False
+        btnQuarantineSelected.Enabled = False
+        btnDeleteSelected.Enabled = False
+    End Sub
+
+    ' Logger simple vers RichTextBox (thread-safe)
+    Private Sub Log(message As String)
+        If rtbScanLog.InvokeRequired Then
+            rtbScanLog.Invoke(Sub() Log(message))
+            Return
+        End If
+        Dim ts = DateTime.Now.ToString("HH:mm:ss")
+        rtbScanLog.AppendText("[" & ts & "] " & message & Environment.NewLine)
+        rtbScanLog.ScrollToCaret()
+    End Sub
+
+    ' Calcule SHA256 d'un fichier (blocking mais efficace). Peut être appelé en Task.Run.
+    Private Function ComputeSHA256(filePath As String) As String
+        Try
+            Using sha As SHA256 = SHA256.Create()
+                Using fs As FileStream = File.Open(filePath, FileMode.Open, FileAccess.Read, FileShare.Read)
+                    Dim hashBytes = sha.ComputeHash(fs)
+                    Return BitConverter.ToString(hashBytes).Replace("-", "").ToLowerInvariant()
+                End Using
+            End Using
+        Catch ex As Exception
+            Return String.Empty
+        End Try
+    End Function
+
+    ' Lance clamscan si présent, retourne la sortie (async)
+    Private Async Function RunClamscanAsync(path As String) As Task(Of String)
+        Try
+            ' Essaye d'appeler "clamscan" (assure-toi que clamscan est dans PATH ou modifie le chemin)
+            Dim psi As New ProcessStartInfo()
+            psi.FileName = "clamscan"
+            psi.Arguments = $"-r --no-summary ""{path}"""
+            psi.RedirectStandardOutput = True
+            psi.UseShellExecute = False
+            psi.CreateNoWindow = True
+
+            Using proc As Process = Process.Start(psi)
+                Dim out As String = Await proc.StandardOutput.ReadToEndAsync()
+                proc.WaitForExit()
+                Return out
+            End Using
+        Catch ex As Exception
+            Return "ClamAV non disponible ou erreur : " & ex.Message
+        End Try
+    End Function
+
+    ' Query VirusTotal v3 (si apiKey fournie). Retourne string brut JSON ou message d'erreur.
+    Private Async Function QueryVirusTotalAsync(apiKey As String, sha256 As String) As Task(Of String)
+        If httpClient Is Nothing Then httpClient = New HttpClient()
+
+        If String.IsNullOrWhiteSpace(apiKey) Then
+            Return "NoAPIKey"
+        End If
+
+        Try
+            Dim url = $"https://www.virustotal.com/api/v3/files/{sha256}"
+            Using req As New HttpRequestMessage(HttpMethod.Get, url)
+                req.Headers.Add("x-apikey", apiKey)
+                Using resp = Await httpClient.SendAsync(req)
+                    Dim txt = Await resp.Content.ReadAsStringAsync()
+                    If resp.IsSuccessStatusCode Then
+                        Return txt
+                    Else
+                        Return $"VT Error {resp.StatusCode}"
+                    End If
+                End Using
+            End Using
+        Catch ex As Exception
+            Return "VT Exception: " & ex.Message
+        End Try
+    End Function
+
+    ' Met en quarantaine (déplace le fichier dans le dossier quarantine). Retourne True si ok.
+    Private Function QuarantineFile(src As String) As Boolean
+        Try
+            If Not File.Exists(src) Then Return False
+            If Not Directory.Exists(quarantineFolder) Then Directory.CreateDirectory(quarantineFolder)
+            Dim destName = Path.GetFileName(src) & "_" & DateTime.Now.ToString("yyyyMMdd_HHmmss")
+            Dim dest = Path.Combine(quarantineFolder, destName)
+            File.Move(src, dest)
+            Log($"Fichier mis en quarantaine : {src} -> {dest}")
+            Return True
+        Catch ex As Exception
+            Log("Erreur quarantaine : " & ex.Message)
+            Return False
+        End Try
+    End Function
+
+
+    ' Supprime un fichier (après confirmation). Retourne True si supprimé.
+    Private Function DeleteFileConfirmed(src As String) As Boolean
+        Try
+            If Not File.Exists(src) Then Return False
+            If MessageBox.Show("Voulez-vous vraiment supprimer ce fichier ?" & vbCrLf & src, "Confirmer suppression", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) <> DialogResult.Yes Then
+                Return False
+            End If
+            File.Delete(src)
+            Log("Fichier supprimé : " & src)
+            Return True
+        Catch ex As Exception
+            Log("Erreur suppression : " & ex.Message)
+            Return False
+        End Try
+    End Function
+
+    ' Remplit lvScanResults de manière thread-safe
+    Private Sub AddOrUpdateResult(filePath As String, sha As String, localVerdict As String, vtInfo As String, suggestedAction As String)
+        If lvScanResults.InvokeRequired Then
+            lvScanResults.Invoke(Sub() AddOrUpdateResult(filePath, sha, localVerdict, vtInfo, suggestedAction))
+            Return
+        End If
+
+        Dim item As ListViewItem = Nothing
+        For Each it As ListViewItem In lvScanResults.Items
+            If String.Equals(it.SubItems(0).Text, filePath, StringComparison.OrdinalIgnoreCase) Then
+                item = it
+                Exit For
+            End If
+        Next
+
+        If item Is Nothing Then
+            item = New ListViewItem(filePath)
+            item.SubItems.Add(sha)
+            item.SubItems.Add(localVerdict)
+            item.SubItems.Add(vtInfo)
+            item.SubItems.Add(suggestedAction)
+            lvScanResults.Items.Add(item)
+        Else
+            item.SubItems(1).Text = sha
+            item.SubItems(2).Text = localVerdict
+            item.SubItems(3).Text = vtInfo
+            item.SubItems(4).Text = suggestedAction
+        End If
+    End Sub
+
+    ' Récupère la liste de cibles depuis clbScanTargets
+    Private Function GetScanTargets() As List(Of String)
+        Dim list As New List(Of String)
+        For i As Integer = 0 To clbScanTargets.Items.Count - 1
+            If clbScanTargets.GetItemChecked(i) Then
+                list.Add(clbScanTargets.Items(i).ToString())
+            End If
+        Next
+        Return list
+    End Function
+
+    ' Lancer le scan : orchestrateur principal
+    Private Async Function StartScanAsync() As Task
+        SyncLock scanLock
+            If cts IsNot Nothing Then
+                Log("Scan déjà en cours.")
+                Return
+            End If
+            cts = New CancellationTokenSource()
+        End SyncLock
+
+        Dim token = cts.Token
+        btnScanStart.Enabled = False
+        btnScanCancel.Enabled = True
+        btnAddFolder.Enabled = False
+        btnRemoveFolder.Enabled = False
+        btnQuarantineSelected.Enabled = False
+        btnDeleteSelected.Enabled = False
+
+        lvScanResults.Items.Clear()
+        rtbScanLog.Clear()
+
+        Dim targets = GetScanTargets()
+        If targets.Count = 0 Then
+            MessageBox.Show("Sélectionnez au moins un dossier / lecteur à analyser.", "Scanner", MessageBoxButtons.OK, MessageBoxIcon.Warning)
+            btnScanStart.Enabled = True
+            btnScanCancel.Enabled = False
+            btnAddFolder.Enabled = True
+            btnRemoveFolder.Enabled = True
+            cts = Nothing
+            Return
+        End If
+
+        pbScan.Minimum = 0
+        pbScan.Maximum = targets.Count
+        pbScan.Value = 0
+
+        Dim vtApiKey = txtVirusTotalApiKey.Text.Trim()
+
+        ' Pour chaque target, on va scanner fichiers candidats (extensions) en parcourant récursivement
+        For Each target In targets
+            If token.IsCancellationRequested Then Exit For
+            Try
+                Log("Scan du chemin : " & target)
+                ' Si ClamAV installé, on peut lancer clamscan sur le dossier (optionnel + plus rapide pour signature)
+                Dim clamscanOut = Await RunClamscanAsync(target)
+                If Not String.IsNullOrWhiteSpace(clamscanOut) AndAlso Not clamscanOut.StartsWith("ClamAV non disponible") Then
+                    ' Parser les lignes contenant "FOUND" ou "INFECTED"
+                    If clamscanOut.IndexOf("FOUND", StringComparison.OrdinalIgnoreCase) >= 0 OrElse clamscanOut.IndexOf("INFECTED", StringComparison.OrdinalIgnoreCase) >= 0 Then
+                        Log("ClamAV output (partiel) : " & clamscanOut.Split({vbCrLf}, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault())
+                    End If
+                End If
+
+                ' Parcours fichiers
+                Dim filesToScan As New List(Of String)
+                For Each ext In scanExtensions
+                    filesToScan.AddRange(GetFilesSafe(target, "*" & ext))
+                Next
+
+                Dim totalFiles = filesToScan.Count
+                Dim processed = 0
+                For Each f In filesToScan
+                    If token.IsCancellationRequested Then Exit For
+                    processed += 1
+                    Dim progressPerc = CInt((processed / Math.Max(1, totalFiles)) * 100)
+                    ' Update log + progress (file-level)
+                    Log($"Analyse fichier ({processed}/{totalFiles}): {f}")
+                    ' Compute SHA (non bloquant pour UI)
+                    Dim sha = Await Task.Run(Function() ComputeSHA256(f))
+                    Dim localVerdict = "Unknown"
+                    Dim vtInfo = "N/A"
+
+                    ' Option : lancer clamscan sur le fichier (plus précis) - on peut lancer clamscan -scan-file
+                    Try
+                        Dim clamscanFileOut = Await RunClamscanAsync(f)
+                        If Not String.IsNullOrWhiteSpace(clamscanFileOut) AndAlso (clamscanFileOut.IndexOf("INFECTED", StringComparison.OrdinalIgnoreCase) >= 0 OrElse clamscanFileOut.IndexOf("FOUND", StringComparison.OrdinalIgnoreCase) >= 0) Then
+                            localVerdict = "ClamAV: Threat"
+                            Log("ClamAV a détecté une menace sur : " & f)
+                        ElseIf clamscanFileOut.StartsWith("ClamAV non disponible") Then
+                            ' ignore
+                        Else
+                            ' could be clean
+                        End If
+                    Catch ex As Exception
+                        ' ignore clamscan errors per file
+                    End Try
+
+                    ' Si SHA calculé, interroger VirusTotal si clé fournie
+                    If Not String.IsNullOrWhiteSpace(sha) AndAlso Not String.IsNullOrWhiteSpace(vtApiKey) Then
+                        Dim vtRes = Await QueryVirusTotalAsync(vtApiKey, sha)
+                        vtInfo = If(String.IsNullOrWhiteSpace(vtRes), "VT:NoResult", vtRes)
+                        If vtRes.IndexOf("malicious", StringComparison.OrdinalIgnoreCase) >= 0 Then
+                            localVerdict = If(localVerdict = "Unknown", "VT:Malicious", localVerdict & ";VT:Malicious")
+                            Log("VirusTotal signale une détection possible pour " & f)
+                        End If
+
+                    End If
+
+                    ' S'il n'y a pas de détection, put "Clean" for readability
+                    If localVerdict = "Unknown" Then localVerdict = "Clean"
+
+                    ' Proposed action: quarantine if threat detected else None
+                    Dim actionSuggested = If(localVerdict.IndexOf("Threat", StringComparison.OrdinalIgnoreCase) >= 0 OrElse localVerdict.IndexOf("Malicious", StringComparison.OrdinalIgnoreCase) >= 0, "Quarantine", "None")
+
+                    ' Ajouter/update résultat UI
+                    AddOrUpdateResult(f, sha, localVerdict, If(vtInfo.Length > 100, vtInfo.Substring(0, 100) & "...", vtInfo), actionSuggested)
+
+                    ' Small delay to keep UI responsive
+                    Await Task.Delay(10, token)
+                Next
+
+            Catch ex As OperationCanceledException
+                Log("Scan annulé.")
+                Exit For
+            Catch ex As Exception
+                Log("Erreur pendant le scan du target " & target & " : " & ex.Message)
+            End Try
+
+            ' update overall progress (per target)
+            pbScan.Value = Math.Min(pbScan.Maximum, pbScan.Value + 1)
+        Next
+
+        Log("Scan terminé.")
+        btnScanStart.Enabled = True
+        btnScanCancel.Enabled = False
+        btnAddFolder.Enabled = True
+        btnRemoveFolder.Enabled = True
+        btnQuarantineSelected.Enabled = True
+        btnDeleteSelected.Enabled = True
+
+        SyncLock scanLock
+            cts = Nothing
+        End SyncLock
+    End Function
+
+    ' Bouton Démarrer
+    Private Async Sub btnScanStart_Click(sender As Object, e As EventArgs) Handles btnScanStart.Click
+        Await StartScanAsync()
+    End Sub
+
+    ' Bouton Annuler
+    Private Sub btnScanCancel_Click(sender As Object, e As EventArgs) Handles btnScanCancel.Click
+        If cts IsNot Nothing Then
+            cts.Cancel()
+            Log("Annulation demandée...")
+        End If
+    End Sub
+
+    ' Ajouter dossier cible à la liste
+    Private Sub btnAddFolder_Click(sender As Object, e As EventArgs) Handles btnAddFolder.Click
+        Using fbd As New FolderBrowserDialog()
+            If fbd.ShowDialog() = DialogResult.OK Then
+                Dim path = fbd.SelectedPath
+                If Not clbScanTargets.Items.Contains(path) Then
+                    clbScanTargets.Items.Add(path, True)
+                End If
+            End If
+        End Using
+    End Sub
+
+    ' Supprimer dossier cible sélectionné
+    Private Sub btnRemoveFolder_Click(sender As Object, e As EventArgs) Handles btnRemoveFolder.Click
+        For i As Integer = clbScanTargets.Items.Count - 1 To 0 Step -1
+            If clbScanTargets.GetItemChecked(i) = False Then Continue For
+            clbScanTargets.Items.RemoveAt(i)
+        Next
+    End Sub
+
+    ' Mettre en quarantaine la sélection dans ListView
+    Private Sub btnQuarantineSelected_Click(sender As Object, e As EventArgs) Handles btnQuarantineSelected.Click
+        If lvScanResults.SelectedItems.Count = 0 Then
+            MessageBox.Show("Sélectionnez au moins un résultat à mettre en quarantaine.", "Quarantaine", MessageBoxButtons.OK, MessageBoxIcon.Information)
+            Return
+        End If
+        For Each it As ListViewItem In lvScanResults.SelectedItems
+            Dim filePath = it.SubItems(0).Text
+            If QuarantineFile(filePath) Then
+                it.SubItems(4).Text = "Quarantined"
+            Else
+                MessageBox.Show("Impossible de mettre en quarantaine : " & filePath, "Erreur", MessageBoxButtons.OK, MessageBoxIcon.Error)
+            End If
+        Next
+    End Sub
+
+    ' Supprimer fichiers sélectionnés
+    Private Sub btnDeleteSelected_Click(sender As Object, e As EventArgs) Handles btnDeleteSelected.Click
+        If lvScanResults.SelectedItems.Count = 0 Then
+            MessageBox.Show("Sélectionnez au moins un résultat à supprimer.", "Suppression", MessageBoxButtons.OK, MessageBoxIcon.Information)
+            Return
+        End If
+        For Each it As ListViewItem In lvScanResults.SelectedItems
+            Dim filePath = it.SubItems(0).Text
+            If DeleteFileConfirmed(filePath) Then
+                it.Remove()
+            End If
+        Next
+    End Sub
+
+    ' Quand sélection change dans lvScanResults -> activer boutons
+    Private Sub lvScanResults_SelectedIndexChanged(sender As Object, e As EventArgs) Handles lvScanResults.SelectedIndexChanged
+        btnQuarantineSelected.Enabled = (lvScanResults.SelectedItems.Count > 0)
+        btnDeleteSelected.Enabled = (lvScanResults.SelectedItems.Count > 0)
+    End Sub
+
+#End Region
+#Region "Restauration du système"
+    Private Function GetFilesSafe(path As String, Optional pattern As String = "*.*") As List(Of String)
+        Dim files As New List(Of String)
+        Try
+            ' Ajouter les fichiers du dossier courant
+            files.AddRange(Directory.GetFiles(path, pattern))
+        Catch ex As Exception
+            Log("⚠ Impossible d'accéder au dossier : " & path)
+        End Try
+
+        Try
+            ' Parcourir les sous-dossiers
+            For Each subDir In Directory.GetDirectories(path)
+                files.AddRange(GetFilesSafe(subDir, pattern))
+            Next
+        Catch ex As Exception
+            Log("⚠ Impossible d'accéder aux sous-dossiers de : " & path)
+        End Try
+
+        Return files
+    End Function
+    Private Sub LoadRestorePoints(lb As ListBox, rtb As RichTextBox)
+        Try
+            lb.Items.Clear()
+            Dim searcher As New ManagementObjectSearcher("root\default", "SELECT * FROM SystemRestore")
+            For Each mo As ManagementObject In searcher.Get()
+                Dim desc = mo("Description").ToString()
+                Dim dateCreated = ManagementDateTimeConverter.ToDateTime(mo("CreationTime").ToString())
+                lb.Items.Add($"{desc} ({dateCreated})")
+            Next
+            LogRestore(rtb, "Points de restauration chargés.")
+        Catch ex As Exception
+            LogRestore(rtb, "Erreur lors du chargement des points : " & ex.Message)
+        End Try
+    End Sub
+
+    Private Sub LogRestore(rtb As RichTextBox, msg As String)
+        rtb.AppendText($"[{DateTime.Now:HH:mm:ss}] {msg}{vbCrLf}")
+        rtb.ScrollToCaret()
+    End Sub
+
+    Private Sub btnRestore_Click(sender As Object, e As EventArgs)
+        Dim tab As TabPage = CType(CType(sender, Button).Parent, TabPage)
+        Dim lbRestorePoints = CType(tab.Controls("lbRestorePoints"), ListBox)
+        Dim rtbRestoreLog = CType(tab.Controls("rtbRestoreLog"), RichTextBox)
+
+        If lbRestorePoints.SelectedIndex = -1 Then
+            MessageBox.Show("Sélectionnez un point de restauration.", "Erreur", MessageBoxButtons.OK, MessageBoxIcon.Warning)
+            Return
+        End If
+
+        Dim confirm = MessageBox.Show("Vous êtes sûr de vouloir restaurer le système ? Cela redémarrera l'ordinateur.", "Confirmation", MessageBoxButtons.YesNo, MessageBoxIcon.Warning)
+        If confirm = DialogResult.Yes Then
+            Try
+                Dim psi As New ProcessStartInfo("rstrui.exe") With {
+                    .UseShellExecute = True,
+                    .Verb = "runas" ' élévation administrateur
+                }
+                Process.Start(psi)
+            Catch ex As Exception
+                LogRestore(rtbRestoreLog, "Erreur : " & ex.Message)
+            End Try
+        End If
+    End Sub
+#End Region
+#Region "Mise a jours auto"
+    Public Class SoftwareInfo
+        Public Property Name As String
+        Public Property Version As String
+        Public Property InstallerUrl As String
+    End Class
+
+    Private installedSoft As List(Of SoftwareInfo)
+    Private latestSoft As List(Of SoftwareInfo)
+    ' ✅ Récupérer les logiciels installés sur le PC
+    Private Function GetInstalledSoftware() As List(Of SoftwareInfo)
+        Dim softwares As New List(Of SoftwareInfo)
+        Dim regKeys = New String() {
+            "SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+            "SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"
+        }
+
+        For Each regKey In regKeys
+            Using key As RegistryKey = Registry.LocalMachine.OpenSubKey(regKey)
+                If key Is Nothing Then Continue For
+                For Each subKeyName In key.GetSubKeyNames()
+                    Using subKey As RegistryKey = key.OpenSubKey(subKeyName)
+                        If subKey Is Nothing Then Continue For
+                        Dim name = TryCast(subKey.GetValue("DisplayName"), String)
+                        Dim version = TryCast(subKey.GetValue("DisplayVersion"), String)
+                        If Not String.IsNullOrEmpty(name) Then
+                            softwares.Add(New SoftwareInfo With {.name = name, .version = If(version, "0")})
+                        End If
+                    End Using
+                Next
+            End Using
+        Next
+
+        Return softwares
+    End Function
+
+    ' ✅ Charger le JSON de GitHub
+    Private Async Function LoadLatestSoftwareAsync(url As String) As Task(Of List(Of SoftwareInfo))
+        Try
+            Using wc As New WebClient()
+                Dim jsonData As String = Await wc.DownloadStringTaskAsync(url)
+                Dim softwares As List(Of SoftwareInfo) = JsonConvert.DeserializeObject(Of List(Of SoftwareInfo))(jsonData)
+                Return If(softwares, New List(Of SoftwareInfo)())
+            End Using
+        Catch ex As Exception
+            MessageBox.Show("Erreur lors du chargement du JSON : " & ex.Message)
+            Return New List(Of SoftwareInfo)()
+        End Try
+    End Function
+
+    ' ✅ Mettre à jour la liste visuelle
+    Private Sub UpdateSoftwareList()
+        clbSoftware.Items.Clear()
+
+        For Each soft In installedSoft
+            Dim latest = latestSoft.FirstOrDefault(Function(l) l.Name.Equals(soft.Name, StringComparison.OrdinalIgnoreCase))
+
+            If latest IsNot Nothing Then
+                If latest.Version <> soft.Version Then
+                    clbSoftware.Items.Add($"{soft.Name} (Installée: {soft.Version}, Disponible: {latest.Version})", False)
+                Else
+                    clbSoftware.Items.Add($"{soft.Name} (À jour)", False)
+                End If
+            Else
+                clbSoftware.Items.Add($"{soft.Name} (Non trouvé dans la base)", False)
+            End If
+        Next
+    End Sub
+
+    ' ✅ Télécharger et installer les mises à jour sélectionnées
+    Private Async Sub btnUpdateSelected_Click(sender As Object, e As EventArgs) Handles btnUpdateSelected.Click
+        For Each idx As Integer In clbSoftware.CheckedIndices
+            Dim itemText As String = clbSoftware.Items(idx).ToString()
+            Dim name = itemText.Split("("c)(0).Trim()
+
+            Dim soft = latestSoft.FirstOrDefault(Function(l) l.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
+
+            If soft IsNot Nothing AndAlso Not String.IsNullOrEmpty(soft.InstallerUrl) Then
+                Try
+                    Dim tempFile = Path.Combine(Path.GetTempPath(), Path.GetFileName(soft.InstallerUrl))
+                    Using wc As New WebClient()
+                        Await wc.DownloadFileTaskAsync(New Uri(soft.InstallerUrl), tempFile)
+                    End Using
+
+                    Process.Start(tempFile)
+                Catch ex As Exception
+                    MessageBox.Show($"Erreur lors de la mise à jour de {name}: {ex.Message}")
+                End Try
+            Else
+                MessageBox.Show($"Aucune URL trouvée pour {name}. Impossible de mettre à jour.")
+            End If
+        Next
+    End Sub
+#End Region
+
+
+#Region "Réparer Windows"
+
+
+    Private Sub InitRepairTab()
+        ' === Label Info ===
+        Dim lblInfo As New Label()
+        lblInfo.Text = "Répare les fichiers système corrompus et restaure l’intégrité de Windows."
+        lblInfo.Width = 400
+        lblInfo.Height = 40
+        lblInfo.Top = 10
+        lblInfo.Left = (421 - lblInfo.Width) \ 2
+        lblInfo.TextAlign = ContentAlignment.MiddleCenter
+        tabRepair.Controls.Add(lblInfo)
+        lblInfo.ForeColor = Color.Blue
+
+
+        ' === Bouton Vérifier ===
+        Dim btnCheck As New Button()
+        btnCheck.Text = "🔍 Vérifier les fichiers système"
+        btnCheck.Width = 250
+        btnCheck.Height = 35
+        btnCheck.Top = lblInfo.Bottom + 10 ' 10px sous le label
+        btnCheck.Left = (421 - btnCheck.Width) \ 2
+        btnCheck.Name = "btnCheckSystem"
+        AddHandler btnCheck.Click, AddressOf BtnCheckSystem_Click
+        tabRepair.Controls.Add(btnCheck)
+
+
+        ' === Bouton Réparer ===
+        Dim btnRepair As New Button()
+        btnRepair.Text = "🛠️ Réparer Windows"
+        btnRepair.Width = 250
+        btnRepair.Height = 35
+        btnRepair.Top = btnCheck.Bottom + 10 ' 10px sous Vérifier
+        btnRepair.Left = (421 - btnRepair.Width) \ 2
+        btnRepair.Name = "btnRepairSystem"
+        AddHandler btnRepair.Click, AddressOf BtnRepairSystem_Click
+        tabRepair.Controls.Add(btnRepair)
+        btnRepair.ForeColor = Color.Green
+
+
+
+
+        Dim btnCancel As Button = TryCast(tabRepair.Controls("btnCancelRepair"), Button)
+        If btnCancel Is Nothing Then
+            btnCancel = New Button()
+            btnCancel.Text = "❌ Annuler"
+            btnCancel.Width = 250
+            btnCancel.Height = 35
+            btnCancel.Top = btnRepair.Bottom + 10
+            btnCancel.Left = (421 - btnCancel.Width) \ 2
+            btnCancel.Name = "btnCancelRepair"
+            btnCancel.ForeColor = Color.red
+            AddHandler btnCancel.Click, Sub(sender2, e2)
+                                            If repairCts IsNot Nothing Then
+                                                repairCts.Cancel()
+                                                MessageBox.Show("Annulation demandée...")
+                                            End If
+                                        End Sub
+            tabRepair.Controls.Add(btnCancel)
+        End If
+
+        ' === ProgressBar ===
+        Dim progress As New ProgressBar()
+        progress.Name = "progressRepair"
+        progress.Width = 350
+        progress.Height = 20
+        progress.Top = btnCancel.Bottom + 15 ' un peu d'espace sous le bouton Annuler
+        progress.Left = (421 - progress.Width) \ 2
+        progress.Style = ProgressBarStyle.Blocks
+        tabRepair.Controls.Add(progress)
+
+        ' === Zone de log ===
+        Dim txtLog As New TextBox()
+        txtLog.Multiline = True
+        txtLog.ScrollBars = ScrollBars.Vertical
+        txtLog.Width = 400
+        txtLog.Height = 140
+        txtLog.Top = progress.Bottom + 10 ' sous la progress bar
+        txtLog.Left = 10
+        txtLog.ReadOnly = True
+        txtLog.ForeColor = Color.LightGreen
+        txtLog.Font = New Font("Consolas", 9)
+        txtLog.Name = "txtRepairLog"
+        tabRepair.Controls.Add(txtLog)
+    End Sub
+    ' === Variables globales ===
+    Private repairCts As CancellationTokenSource
+    Private repairInProgress As Boolean = False
+
+    ' === Vérifier les fichiers système ===
+    Private Async Sub BtnCheckSystem_Click(sender As Object, e As EventArgs)
+        Dim txtLog = GetControlByName(Of TextBox)("txtRepairLog")
+        Dim progress = GetControlByName(Of ProgressBar)("progressRepair")
+
+        If repairInProgress Then
+            MessageBox.Show("Une opération est déjà en cours.")
+            Return
+        End If
+
+        repairInProgress = True
+        repairCts = New CancellationTokenSource()
+        Dim token = repairCts.Token
+
+        txtLog.AppendText("🔍 Vérification des fichiers système en cours..." & Environment.NewLine)
+        progress.Style = ProgressBarStyle.Marquee
+
+        Try
+            Dim result = Await RunCommandAsync("sfc /verifyonly", txtLog, token)
+            txtLog.AppendText(Environment.NewLine & "✅ Vérification terminée." & Environment.NewLine)
+        Catch ex As OperationCanceledException
+            txtLog.AppendText(Environment.NewLine & "⚠️ Vérification annulée par l'utilisateur." & Environment.NewLine)
+        Finally
+            progress.Style = ProgressBarStyle.Blocks
+            repairInProgress = False
+        End Try
+    End Sub
+
+
+    ' === Réparer Windows ===
+    Private Async Sub BtnRepairSystem_Click(sender As Object, e As EventArgs)
+        Dim txtLog = GetControlByName(Of TextBox)("txtRepairLog")
+        Dim progress = GetControlByName(Of ProgressBar)("progressRepair")
+
+        If repairInProgress Then
+            MessageBox.Show("Une opération est déjà en cours.")
+            Return
+        End If
+
+        repairInProgress = True
+        repairCts = New CancellationTokenSource()
+        Dim token = repairCts.Token
+
+        txtLog.AppendText("🛠️ Réparation de Windows en cours..." & Environment.NewLine)
+        progress.Style = ProgressBarStyle.Marquee
+
+        Try
+            ' --- DISM ---
+            txtLog.AppendText("Exécution de DISM..." & Environment.NewLine)
+            Dim dismResult = Await RunCommandAsync("DISM /Online /Cleanup-Image /RestoreHealth", txtLog, token)
+            token.ThrowIfCancellationRequested()
+
+            ' --- SFC ---
+            txtLog.AppendText(Environment.NewLine & "Exécution de SFC..." & Environment.NewLine)
+            Dim sfcResult = Await RunCommandAsync("sfc /scannow", txtLog, token)
+            token.ThrowIfCancellationRequested()
+
+            txtLog.AppendText(Environment.NewLine & "✅ Réparation terminée." & Environment.NewLine)
+
+            ' === Vérifie si un redémarrage est nécessaire ===
+            If dismResult.ToLower().Contains("restart required") OrElse sfcResult.ToLower().Contains("restart required") Then
+                txtLog.AppendText(Environment.NewLine & "⚠️ Un redémarrage du système est nécessaire." & Environment.NewLine)
+
+                Dim res = MessageBox.Show("Un redémarrage est nécessaire pour terminer la réparation. Redémarrer maintenant ?", "Redémarrage requis",
+                                      MessageBoxButtons.YesNo, MessageBoxIcon.Question)
+                If res = DialogResult.Yes Then
+                    Process.Start("shutdown", "/r /t 5")
+                End If
+            End If
+
+        Catch ex As OperationCanceledException
+            txtLog.AppendText(Environment.NewLine & "⚠️ Réparation annulée par l'utilisateur." & Environment.NewLine)
+        Catch ex As Exception
+            txtLog.AppendText(Environment.NewLine & "Erreur : " & ex.Message & Environment.NewLine)
+        Finally
+            progress.Style = ProgressBarStyle.Blocks
+            repairInProgress = False
+        End Try
+    End Sub
+
+
+    ' === Récupère un contrôle par son nom ===
+    Private Function GetControlByName(Of T As Control)(name As String) As T
+        For Each tp As TabPage In tabMain.TabPages
+            For Each ctrl As Control In tp.Controls
+                If TypeOf ctrl Is T AndAlso ctrl.Name = name Then
+                    Return DirectCast(ctrl, T)
+                End If
+            Next
+        Next
+        Return Nothing
+    End Function
+
+
+    ' === Exécute une commande système avec support d'annulation ===
+    Private Async Function RunCommandAsync(cmd As String, outputBox As TextBox, token As CancellationToken) As Task(Of String)
+        Return Await Task.Run(Function()
+                                  Dim output As String = ""
+                                  Try
+                                      Dim psi As New ProcessStartInfo("cmd.exe", "/c " & cmd) With {
+                                      .RedirectStandardOutput = True,
+                                      .RedirectStandardError = True,
+                                      .UseShellExecute = False,
+                                      .CreateNoWindow = True
+                                  }
+
+                                      Using proc As Process = Process.Start(psi)
+                                          While Not proc.StandardOutput.EndOfStream
+                                              token.ThrowIfCancellationRequested()
+                                              Dim line = proc.StandardOutput.ReadLine()
+                                              output &= line & Environment.NewLine
+                                              outputBox.Invoke(Sub() outputBox.AppendText(line & Environment.NewLine))
+                                          End While
+                                          proc.WaitForExit()
+                                      End Using
+                                  Catch ex As Exception
+                                      outputBox.Invoke(Sub() outputBox.AppendText("Erreur : " & ex.Message & Environment.NewLine))
+                                  End Try
+                                  Return output
+                              End Function, token)
+    End Function
+
+
+    ' === Bouton Annuler ===
+    Private Sub BtnCancelRepair_Click(sender As Object, e As EventArgs)
+        If repairCts IsNot Nothing Then
+            repairCts.Cancel()
+            MessageBox.Show("Annulation demandée...", "Annuler", MessageBoxButtons.OK, MessageBoxIcon.Information)
+        End If
+    End Sub
+
+
+#End Region
+
+
+
+End Class

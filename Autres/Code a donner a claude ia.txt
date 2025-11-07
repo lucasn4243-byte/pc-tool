@@ -1,0 +1,10 @@
+* Je voudrais bloquer le bouton "Supprimer ISO" lorsque je creer clé bootable et lorsque j'installe directement (setup) es que la tache est finis le bouton se reactive
+
+* ⚠️ Impossible de supprimer fichier : G:\boot\fonts\cht_boot.ttf -> L'accès au chemin d'accès 'G:\boot\fonts\cht_boot.ttf' est refusé.
+
+
+Je voudrais ajouer dans cbversion une version de bypass contournement TPM 2.0 pour installer sur tous les PC, j'ai trouver un script en power shell donc je voudrais utilisé l'iso windows 11 télécharger par le btndowload et des que je selection avec le CBversion: Windows 11 bypass" ca lance le script power shel en administrateur je sais pas si sa va fonctionner
+
+sa serais que quand je lance le setup (Installer Directement) setup (Version: Windows 11 bypass)
+
+et de plus windows 11 existe qu'en 64 bits (il me semble) du coup je voudrais que quand je selectionne windows 11 il n'y ai que architecture (Cbarch) 64 bits qui apparaisse
